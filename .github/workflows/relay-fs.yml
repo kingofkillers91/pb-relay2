@@ -1,0 +1,53 @@
+name: relay-fs
+
+on:
+  workflow_dispatch:
+    inputs:
+      subs:
+        description: "lanes per shard"
+        default: "12"
+      shard:
+        description: "which of the 6 hash shards this batch owns"
+        default: "2"
+      minutes:
+        description: "how long each runner works before rotating"
+        default: "300"
+      shard_m:
+        description: "total hash shards across all repos"
+        default: "12"
+
+concurrency:
+  group: relay-fs-${{ inputs.shard }}
+  cancel-in-progress: false
+
+jobs:
+  relay:
+    name: filester shard ${{ inputs.shard }} sub ${{ matrix.sub }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        sub: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet requests
+      # three workers per runner is the measured optimum: filester scales ingest per
+      # source IP, and six streams on one IP halve it (679 -> 379 GB/h)
+      - env:
+          FILESTER_TOKEN: ${{ secrets.FILESTER_TOKEN }}
+          SUBS: ${{ inputs.subs }}
+          SHARD_N: ${{ inputs.shard }}
+          SHARD_M: ${{ inputs.shard_m }}
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          export PB_STAGE=/mnt/pbstage
+          mkdir -p "$PB_STAGE" 2>/dev/null || export PB_STAGE=/tmp
+          SUB_R=${{ matrix.sub }} python -u pb_fs.py &
+          SUB_R=$(( ${{ matrix.sub }} + 4 )) python -u pb_fs.py &
+          SUB_R=$(( ${{ matrix.sub }} + 8 )) python -u pb_fs.py &
+          wait
